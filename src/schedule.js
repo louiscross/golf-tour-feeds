@@ -54,13 +54,13 @@ export function parseTournamentDates(displayDate, yearStr) {
 }
 
 /**
- * Calculates the Monday 00:00 to Sunday 23:59 week window for a tournament
+ * Calculates the Sunday 00:00 to Sunday 23:59 week window for a tournament
  */
 export function getTournamentWeekWindow(startDate, endDate) {
   if (!startDate || !endDate) return null;
 
-  // Monday of tournament week is exactly 3 days before Thursday
-  const monitoringStart = new Date(startDate.getTime() - 3 * 24 * 60 * 60 * 1000);
+  // Sunday 00:00 UTC of pre-tournament week is exactly 4 days before Thursday
+  const monitoringStart = new Date(startDate.getTime() - 4 * 24 * 60 * 60 * 1000);
   monitoringStart.setUTCHours(0, 0, 0, 0);
 
   // Sunday night of tournament week is the conclusion date end-of-day
