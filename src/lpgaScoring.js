@@ -1,14 +1,58 @@
 import { logger } from "./logger.js";
 import { convertDisplayName } from "./names.js";
 
+let cachedActiveSlug = null;
+let cachedSlugTimestamp = 0;
+const SLUG_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache
+
+/**
+ * Dynamically resolves the active LPGA tournament slug from lpga.com homepage
+ */
+export async function getActiveLpgaTournamentSlug() {
+  const now = Date.now();
+  if (cachedActiveSlug && now - cachedSlugTimestamp < SLUG_CACHE_TTL_MS) {
+    return cachedActiveSlug;
+  }
+
+  if (process.env.LPGA_TOURNAMENT_SLUG) {
+    cachedActiveSlug = process.env.LPGA_TOURNAMENT_SLUG;
+    cachedSlugTimestamp = now;
+    return cachedActiveSlug;
+  }
+
+  try {
+    const res = await fetch("https://www.lpga.com/", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      }
+    });
+
+    if (res.ok) {
+      const html = await res.text();
+      const match = html.match(/\/tournaments\/([a-zA-Z0-9\-]+)\/leaderboard/);
+      if (match && match[1]) {
+        cachedActiveSlug = match[1];
+        cachedSlugTimestamp = now;
+        logger.info(`[LPGA] Auto-discovered active tournament slug: "${cachedActiveSlug}"`);
+        return cachedActiveSlug;
+      }
+    }
+  } catch (err) {
+    logger.warn(`[LPGA] Failed to auto-discover active slug from homepage: ${err.message}`);
+  }
+
+  // Fallback to cached or default
+  return cachedActiveSlug || "fm-championship";
+}
+
 /**
  * Fetches and parses the live LPGA leaderboard from lpga.com Next.js SSR feed
- * @param {string} [tournamentSlug] - Optional tournament slug (e.g. "fm-championship"), defaults to active "/leaderboard"
+ * @param {string} [tournamentSlug] - Optional tournament slug (e.g. "fm-championship"), defaults to auto-discovered active tournament
  */
 export async function fetchLpgaCurrentLeaderboard(tournamentSlug = null) {
-  const url = tournamentSlug 
-    ? `https://www.lpga.com/tournaments/${tournamentSlug}/leaderboard`
-    : `https://www.lpga.com/leaderboard`;
+  const slug = tournamentSlug || await getActiveLpgaTournamentSlug();
+  const url = `https://www.lpga.com/tournaments/${slug}/leaderboard`;
 
   try {
     const res = await fetch(url, {
@@ -38,13 +82,14 @@ export async function fetchLpgaCurrentLeaderboard(tournamentSlug = null) {
       .replace(/\\t/g, '\t');
 
     // Extract tournament metadata from contextItem
-    let tournamentInfo = { name: "LPGA Tournament", tournamentId: null, tournamentCode: null };
+    let tournamentInfo = { name: "LPGA Tournament", tournamentId: null, tournamentCode: null, slug };
     const contextMatch = unescaped.match(/"contextItem":\{"tourId":\d+,"tournamentId":(\d+),"tournamentCode":"([^"]+)","year":\d+,"name":"([^"]+)"/);
     if (contextMatch) {
       tournamentInfo = {
         tournamentId: contextMatch[1],
         tournamentCode: contextMatch[2],
-        name: contextMatch[3]
+        name: contextMatch[3],
+        slug
       };
     }
 
@@ -75,17 +120,25 @@ export async function fetchLpgaCurrentLeaderboard(tournamentSlug = null) {
         lastName: ""
       };
 
+      const pos = (m[2] || "-").trim();
+      const thru = (m[5] || "-").trim();
+      const roundToPar = (m[3] || "E").trim();
+      const posUpper = pos.toUpperCase();
+      const isWd = posUpper === "WD" || posUpper === "W/D" || posUpper === "DQ" || thru.toUpperCase() === "WD";
+
       entries.push({
         playerId: entryId,
         displayName: player.displayName,
         firstName: player.firstName,
         lastName: player.lastName,
         country: player.country,
-        position: m[2] || "-",
-        roundToPar: m[3] || "E",
+        position: pos,
+        roundToPar,
         toPar: m[4] || "E",
-        thru: m[5] || "-",
-        strokes: m[6] || "0"
+        thru,
+        strokes: m[6] || "0",
+        isWd,
+        status: isWd ? "WD" : "ACTIVE"
       });
     }
 
@@ -95,8 +148,57 @@ export async function fetchLpgaCurrentLeaderboard(tournamentSlug = null) {
       entries
     };
   } catch (error) {
-    logger.error("Failed to fetch LPGA live leaderboard", error);
+    logger.error(`Failed to fetch LPGA live leaderboard for slug "${slug}"`, error);
     throw error;
+  }
+}
+
+function normalizeName(name) {
+  if (!name) return "";
+  return name.trim().toLowerCase().replace(/[^a-z0-9 ]/g, "");
+}
+
+/**
+ * Fetches and formats the live LPGA field for field-status and status monitoring
+ */
+export async function fetchLpgaTourField(tournamentSlug = null) {
+  try {
+    const data = await fetchLpgaCurrentLeaderboard(tournamentSlug);
+    const eventId = data.tournament.tournamentId || "active";
+    const fieldId = `lpga_${eventId}`;
+    const eventName = data.tournament.name || "LPGA Tour Event";
+
+    const parsedPlayers = new Map();
+    for (const entry of data.entries) {
+      const pId = String(entry.playerId);
+      const normName = normalizeName(entry.displayName);
+
+      parsedPlayers.set(pId, {
+        id: pId,
+        displayName: entry.displayName,
+        normalizedName: normName,
+        firstName: entry.firstName,
+        lastName: entry.lastName,
+        country: entry.country,
+        position: entry.position,
+        thru: entry.thru,
+        status: entry.isWd ? "WD" : "ACTIVE",
+        isWd: entry.isWd,
+        rawStatus: { position: entry.position, thru: entry.thru }
+      });
+    }
+
+    return {
+      eventId,
+      fieldId,
+      eventName,
+      players: parsedPlayers,
+      totalCompetitors: parsedPlayers.size,
+      statusState: parsedPlayers.size > 0 ? "active" : "pre"
+    };
+  } catch (err) {
+    logger.error("Failed to fetch LPGA tour field from official source", err);
+    return null;
   }
 }
 
