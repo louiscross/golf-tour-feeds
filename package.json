@@ -1,0 +1,36 @@
+{
+  "name": "golf-tour-feeds",
+  "version": "0.1.0",
+  "description": "Dependency-free ESM Node.js utilities for PGA/LPGA tour schedule parsing, GraphQL schema validation, tournament matching, and PostgreSQL advisory locks.",
+  "type": "module",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.js",
+    "./advisory-lock": "./src/advisoryLock.js",
+    "./schema-validator": "./src/schemaValidator.js",
+    "./tournament-resolver": "./src/tournamentResolver.js",
+    "./schedule": "./src/schedule.js",
+    "./lpga-scoring": "./src/lpgaScoring.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "postgresql",
+    "advisory-lock",
+    "graphql",
+    "golf",
+    "nodejs"
+  ],
+  "author": "Louis Cross",
+  "license": "MIT"
+}

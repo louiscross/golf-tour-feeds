@@ -1,66 +1,96 @@
-import { pool, isDbEnabled } from "./db.js";
 import { logger } from "./logger.js";
 
-// In-memory lock fallback set when PostgreSQL is disabled
 const localLocks = new Set();
 
 /**
- * Generates a deterministic 32-bit signed integer hash from a string key
+ * Generates a deterministic signed 31-bit non-negative integer hash (0 to 2147483647),
+ * avoiding int32 overflow edge cases with Math.abs(-2147483648) in PostgreSQL.
  */
-function hashKeyToBigInt(keyStr) {
+export function hashKeyToInt31(keyStr) {
+  if (!keyStr || typeof keyStr !== "string") {
+    throw new Error("Lock key must be a non-empty string.");
+  }
   let hash = 0;
   for (let i = 0; i < keyStr.length; i++) {
-    const char = keyStr.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0; // Convert to 32bit integer
+    hash = (hash << 5) - hash + keyStr.charCodeAt(i);
+    hash |= 0;
   }
-  return Math.abs(hash);
+  return hash & 0x7fffffff;
 }
 
 /**
- * Attempts to acquire an advisory lock for a key (e.g. "sync:R2026524:28089").
- * Returns true if lock was successfully acquired, false if another process holds it.
+ * Attempts to acquire a PostgreSQL advisory lock, falling back to an in-process Set
+ * when no pool is passed or if the database query fails.
  */
-export async function tryAcquireAdvisoryLock(keyStr) {
-  const lockId = hashKeyToBigInt(keyStr);
+export async function tryAcquireAdvisoryLock(keyStr, pool = null, lockSet = localLocks) {
+  const lockId = hashKeyToInt31(keyStr);
 
-  if (isDbEnabled() && pool) {
+  if (pool && typeof pool.query === "function") {
     try {
       const res = await pool.query("SELECT pg_try_advisory_lock($1) AS acquired", [lockId]);
-      const acquired = res.rows[0]?.acquired === true;
+      const acquired = res?.rows?.[0]?.acquired === true;
       if (!acquired) {
-        logger.warn(`[Lock] PostgreSQL advisory lock denied for key: "${keyStr}" (lockId: ${lockId})`);
+        logger.warn(`PostgreSQL advisory lock denied for key "${keyStr}" (lockId: ${lockId})`);
       }
       return acquired;
     } catch (err) {
-      logger.error(`[Lock] Failed to acquire Postgres advisory lock for "${keyStr}"`, err);
-      // Fallback to local lock if query fails
-      if (localLocks.has(keyStr)) return false;
-      localLocks.add(keyStr);
+      logger.error(`Failed to acquire Postgres advisory lock for "${keyStr}"`, err);
+      if (lockSet.has(keyStr)) return false;
+      lockSet.add(keyStr);
       return true;
     }
-  } else {
-    // Memory lock fallback
-    if (localLocks.has(keyStr)) {
-      return false;
+  }
+
+  if (lockSet.has(keyStr)) {
+    return false;
+  }
+  lockSet.add(keyStr);
+  return true;
+}
+
+/**
+ * Releases a PostgreSQL advisory lock and clears the local fallback lock state.
+ */
+export async function releaseAdvisoryLock(keyStr, pool = null, lockSet = localLocks) {
+  const lockId = hashKeyToInt31(keyStr);
+
+  if (pool && typeof pool.query === "function") {
+    try {
+      await pool.query("SELECT pg_advisory_unlock($1)", [lockId]);
+    } catch (err) {
+      logger.error(`Failed to release Postgres advisory lock for "${keyStr}"`, err);
     }
-    localLocks.add(keyStr);
-    return true;
+  }
+  lockSet.delete(keyStr);
+}
+
+/**
+ * Runs an async callback under an advisory lock and guarantees release in finally.
+ */
+export async function withAdvisoryLock(keyStr, taskFn, pool = null, lockSet = localLocks) {
+  if (typeof taskFn !== "function") {
+    throw new Error("taskFn must be a function.");
+  }
+  const acquired = await tryAcquireAdvisoryLock(keyStr, pool, lockSet);
+  if (!acquired) {
+    return Object.freeze({ acquired: false, value: undefined });
+  }
+  try {
+    const value = await taskFn();
+    return Object.freeze({ acquired: true, value });
+  } finally {
+    await releaseAdvisoryLock(keyStr, pool, lockSet);
   }
 }
 
 /**
- * Releases an advisory lock for a key
+ * Creates a scoped advisory locker bound to an optional PostgreSQL pool.
  */
-export async function releaseAdvisoryLock(keyStr) {
-  const lockId = hashKeyToBigInt(keyStr);
-
-  if (isDbEnabled() && pool) {
-    try {
-      await pool.query("SELECT pg_advisory_unlock($1)", [lockId]);
-    } catch (err) {
-      logger.error(`[Lock] Failed to release Postgres advisory lock for "${keyStr}"`, err);
-    }
-  }
-  localLocks.delete(keyStr);
+export function createAdvisoryLocker(pool = null) {
+  const scopedLocks = new Set();
+  return Object.freeze({
+    tryAcquire: (keyStr) => tryAcquireAdvisoryLock(keyStr, pool, scopedLocks),
+    release: (keyStr) => releaseAdvisoryLock(keyStr, pool, scopedLocks),
+    withLock: (keyStr, taskFn) => withAdvisoryLock(keyStr, taskFn, pool, scopedLocks),
+  });
 }

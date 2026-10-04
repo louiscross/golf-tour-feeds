@@ -1,52 +1,35 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+export function createLogger(options = {}) {
+  const silent = Boolean(options.silent);
+  const sink = typeof options.sink === "function" ? options.sink : null;
 
-const appLogPath = "logs/app.log";
-const errorLogPath = "logs/error.log";
-
-function timestamp() {
-  return new Date().toISOString();
-}
-
-function format(level, message, meta) {
-  const extra = meta ? ` ${JSON.stringify(meta)}` : "";
-  return `[${timestamp()}] [${level}] ${message}${extra}`;
-}
-
-async function writeLine(filePath, line) {
-  try {
-    await mkdir(dirname(filePath), { recursive: true });
-    await appendFile(filePath, `${line}\n`, "utf8");
-  } catch (error) {
-    console.error(format("ERROR", "Failed to write log file", {
-      filePath,
-      error: error.message
-    }));
+  function emit(level, message, meta) {
+    if (silent) return;
+    const timestamp = new Date().toISOString();
+    const extra = meta ? ` ${JSON.stringify(meta)}` : "";
+    const line = `[${timestamp}] [${level}] ${message}${extra}`;
+    if (sink) {
+      sink(level, line);
+      return;
+    }
+    if (level === "ERROR") {
+      console.error(line);
+    } else if (level === "WARN") {
+      console.warn(line);
+    } else {
+      console.log(line);
+    }
   }
+
+  return Object.freeze({
+    info: (message, meta) => emit("INFO", message, meta),
+    warn: (message, meta) => emit("WARN", message, meta),
+    error: (message, meta) =>
+      emit(
+        "ERROR",
+        message,
+        meta instanceof Error ? { message: meta.message, stack: meta.stack } : meta
+      ),
+  });
 }
 
-export const logger = {
-  info(message, meta) {
-    const line = format("INFO", message, meta);
-    console.log(line);
-    void writeLine(appLogPath, line);
-  },
-
-  warn(message, meta) {
-    const line = format("WARN", message, meta);
-    console.warn(line);
-    void writeLine(appLogPath, line);
-  },
-
-  error(message, errorOrMeta) {
-    const meta =
-      errorOrMeta instanceof Error
-        ? { message: errorOrMeta.message, stack: errorOrMeta.stack }
-        : errorOrMeta;
-
-    const line = format("ERROR", message, meta);
-    console.error(line);
-    void writeLine(appLogPath, line);
-    void writeLine(errorLogPath, line);
-  }
-};
+export const logger = createLogger();

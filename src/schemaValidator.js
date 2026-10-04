@@ -1,6 +1,6 @@
 /**
- * Production Schema Validator & Contract Protection Layer
- * Protects Golf-API against upstream breaking changes in PGA GraphQL APIs and X.com response objects.
+ * Schema Validator and Contract Protection Layer
+ * Guards downstream parsers against upstream changes in PGA GraphQL and social feed payloads.
  */
 
 export class SchemaValidationError extends Error {
@@ -12,16 +12,17 @@ export class SchemaValidationError extends Error {
 }
 
 /**
- * Validates PGA Tour GraphQL API payload structure
+ * Validates PGA Tour GraphQL API payload structure.
  */
 export function validatePgaGraphQLResponse(payload) {
   if (!payload || typeof payload !== "object") {
     throw new SchemaValidationError("PGA GraphQL response is empty or non-object", { payload });
   }
 
-  // Check top-level errors array
   if (Array.isArray(payload.errors) && payload.errors.length > 0) {
-    throw new SchemaValidationError("PGA GraphQL returned GraphQL errors array", { errors: payload.errors });
+    throw new SchemaValidationError("PGA GraphQL returned GraphQL errors array", {
+      errors: payload.errors,
+    });
   }
 
   const data = payload.data || payload;
@@ -29,53 +30,60 @@ export function validatePgaGraphQLResponse(payload) {
     throw new SchemaValidationError("PGA GraphQL payload missing 'data' root field", { payload });
   }
 
-  // Validate presence of player arrays if tournament field is present
   const tournament = data.tournament || data.field || data;
   if (tournament.players !== undefined && !Array.isArray(tournament.players)) {
-    throw new SchemaValidationError("PGA GraphQL 'players' field is not an array", { players: tournament.players });
+    throw new SchemaValidationError("PGA GraphQL 'players' field is not an array", {
+      players: tournament.players,
+    });
   }
 
   if (tournament.alternates !== undefined && !Array.isArray(tournament.alternates)) {
-    throw new SchemaValidationError("PGA GraphQL 'alternates' field is not an array", { alternates: tournament.alternates });
+    throw new SchemaValidationError("PGA GraphQL 'alternates' field is not an array", {
+      alternates: tournament.alternates,
+    });
   }
 
-  // Validate player schema shape if players array exists
   if (Array.isArray(tournament.players) && tournament.players.length > 0) {
     const sample = tournament.players[0];
     if (typeof sample !== "object" || sample === null) {
       throw new SchemaValidationError("PGA GraphQL player item is not a valid object", { sample });
     }
-    
-    // Check required player properties (id or playerId, and displayName or player.displayName)
     const hasId = Boolean(sample.id || sample.playerId || (sample.player && sample.player.id));
-    const hasName = Boolean(sample.displayName || sample.name || (sample.player && (sample.player.displayName || sample.player.firstName)));
-
+    const hasName = Boolean(
+      sample.displayName ||
+        sample.name ||
+        (sample.player && (sample.player.displayName || sample.player.firstName))
+    );
     if (!hasId || !hasName) {
-      throw new SchemaValidationError("PGA GraphQL player item missing required identity fields (id, name)", { sample });
+      throw new SchemaValidationError(
+        "PGA GraphQL player item missing required identity fields (id, name)",
+        { sample }
+      );
     }
   }
 
-  return { valid: true, schemaVersion: "pga-graphql-v1" };
+  return Object.freeze({ valid: true, schemaVersion: "pga-graphql-v1" });
 }
 
 /**
- * Validates Twitter / X.com API tweet object payload
+ * Validates social feed post payload shape.
  */
-export function validateTwitterTweetObject(tweet) {
-  if (!tweet || typeof tweet !== "object") {
-    throw new SchemaValidationError("Tweet payload is not a valid object", { tweet });
+export function validatePostPayload(post) {
+  if (!post || typeof post !== "object") {
+    throw new SchemaValidationError("Post payload is not a valid object", { post });
   }
 
-  const id = tweet.id || tweet.id_str;
-  const text = tweet.text || tweet.full_text;
+  const id = post.id || post.id_str;
+  const text = post.text || post.full_text;
 
   if (!id || typeof id !== "string") {
-    throw new SchemaValidationError("Tweet missing valid string 'id'", { tweet });
+    throw new SchemaValidationError("Post missing valid string 'id'", { post });
   }
-
   if (typeof text !== "string") {
-    throw new SchemaValidationError("Tweet missing valid string 'text'", { tweet });
+    throw new SchemaValidationError("Post missing valid string 'text'", { post });
   }
 
-  return { valid: true, schemaVersion: "twitter-tweet-v1" };
+  return Object.freeze({ valid: true, schemaVersion: "post-v1" });
 }
+
+export const validateTwitterTweetObject = validatePostPayload;
