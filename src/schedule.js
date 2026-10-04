@@ -237,3 +237,14 @@ export async function getActiveSlots() {
     } : null
   };
 }
+
+/**
+ * Resolves tournament name by tournamentId / fieldId from schedule
+ */
+export async function getTournamentNameById(tournamentId) {
+  if (!tournamentId) return null;
+  const list = await fetchPgaSchedule().catch(() => []);
+  const found = list.find(t => t.tournamentId === tournamentId);
+  return found ? found.name : null;
+}
+
