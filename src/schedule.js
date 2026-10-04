@@ -176,25 +176,34 @@ export async function getActiveSlots() {
 
   const now = new Date();
   
-  // Find tournament matching the current week (Slot A)
-  // Or the closest upcoming tournament if in between/off-season
+  // Find all tournaments currently in their active monitoring window
+  const activeTournaments = tournamentsList.filter(
+    t => t.monitoringStart && t.monitoringEnd && now >= t.monitoringStart && now <= t.monitoringEnd
+  );
+
   let slotA = null;
   let slotB = null;
 
-  // Search for the active tournament
-  const activeT = tournamentsList.find(t => t.monitoringStart && t.monitoringEnd && now >= t.monitoringStart && now <= t.monitoringEnd);
-  
-  if (activeT) {
-    slotA = activeT;
-    
-    // Find Slot B: the tournament scheduled for next week
-    // Which is the next chronologically ordered tournament after Slot A
-    const activeIndex = tournamentsList.indexOf(activeT);
-    if (activeIndex !== -1 && activeIndex + 1 < tournamentsList.length) {
-      slotB = tournamentsList[activeIndex + 1];
+  if (activeTournaments.length >= 2) {
+    // Multiple tournaments active in current window (e.g. alternate-field events or Sunday overlap)
+    slotA = activeTournaments[0];
+    slotB = activeTournaments[1];
+  } else if (activeTournaments.length === 1) {
+    slotA = activeTournaments[0];
+    // Find Slot B: the next chronologically upcoming tournament that isn't slotA
+    const upcoming = tournamentsList.filter(
+      t => t.monitoringStart && t.monitoringStart > now && t.tournamentId !== slotA.tournamentId
+    );
+    if (upcoming.length > 0) {
+      slotB = upcoming[0];
+    } else {
+      const activeIndex = tournamentsList.indexOf(slotA);
+      if (activeIndex !== -1 && activeIndex + 1 < tournamentsList.length) {
+        slotB = tournamentsList[activeIndex + 1];
+      }
     }
   } else {
-    // If not in any tournament week window, find the first upcoming tournament
+    // If not in any tournament week window, find the first upcoming tournaments
     const upcoming = tournamentsList.filter(t => t.monitoringStart && now < t.monitoringStart);
     if (upcoming.length > 0) {
       slotA = upcoming[0];
@@ -208,7 +217,23 @@ export async function getActiveSlots() {
   }
 
   return {
-    slotA: slotA ? { tournamentId: slotA.tournamentId, name: slotA.name, displayDate: slotA.displayDate } : null,
-    slotB: slotB ? { tournamentId: slotB.tournamentId, name: slotB.name, displayDate: slotB.displayDate } : null
+    slotA: slotA ? {
+      tournamentId: slotA.tournamentId,
+      name: slotA.name,
+      displayDate: slotA.displayDate,
+      startDate: slotA.startDate,
+      endDate: slotA.endDate,
+      monitoringStart: slotA.monitoringStart,
+      monitoringEnd: slotA.monitoringEnd
+    } : null,
+    slotB: slotB ? {
+      tournamentId: slotB.tournamentId,
+      name: slotB.name,
+      displayDate: slotB.displayDate,
+      startDate: slotB.startDate,
+      endDate: slotB.endDate,
+      monitoringStart: slotB.monitoringStart,
+      monitoringEnd: slotB.monitoringEnd
+    } : null
   };
 }
